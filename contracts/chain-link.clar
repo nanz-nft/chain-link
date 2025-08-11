@@ -175,3 +175,98 @@
     (ok true)
   )
 )
+
+;; VALIDATION HELPER FUNCTIONS
+
+(define-read-only (is-valid-principal (addr principal))
+  (not (is-eq addr addr-zero))
+)
+
+(define-read-only (is-valid-btc-sender (btc-sender (buff 33)))
+  (and
+    (not (is-eq btc-sender
+      0x000000000000000000000000000000000000000000000000000000000000000000
+    ))
+    (is-eq (len btc-sender) u33)
+  )
+)
+
+;; CORE BRIDGE OPERATIONS
+
+(define-public (initiate-deposit
+    (tx-hash (buff 32))
+    (amount uint)
+    (recipient principal)
+    (btc-sender (buff 33)) ;; Taproot-compatible address format
+  )
+  (begin
+    (asserts! (not (var-get bridge-paused)) (err ERROR-BRIDGE-PAUSED))
+    (asserts! (validate-deposit-amount amount) (err ERROR-INVALID-AMOUNT))
+    (asserts! (get-validator-status tx-sender) (err ERROR-NOT-AUTHORIZED))
+    (asserts! (is-valid-tx-hash tx-hash) (err ERROR-INVALID-TX-HASH))
+    (asserts! (is-none (map-get? deposits { tx-hash: tx-hash }))
+      (err ERROR-ALREADY-PROCESSED)
+    )
+    ;; FIX: Add validation for recipient principal
+    (asserts! (is-valid-principal recipient)
+      (err ERROR-INVALID-RECIPIENT-ADDRESS)
+    )
+    ;; FIX: Add validation for btc-sender
+    (asserts! (is-valid-btc-sender btc-sender) (err ERROR-INVALID-BTC-ADDRESS))
+
+    (map-set deposits { tx-hash: tx-hash } {
+      amount: amount,
+      recipient: recipient,
+      processed: false,
+      confirmations: u0,
+      timestamp: stacks-block-height,
+      btc-sender: btc-sender,
+    })
+
+    (ok true)
+  )
+)
+
+(define-public (confirm-deposit
+    (tx-hash (buff 32))
+    (signature (buff 65)) ;; ECDSA secp256k1 cryptographic signature
+  )
+  (let (
+      (deposit (unwrap! (map-get? deposits { tx-hash: tx-hash })
+        (err ERROR-INVALID-BRIDGE-STATUS)
+      ))
+      (validator-status (get-validator-status tx-sender))
+      (new-confirmations (+ (get confirmations deposit) u1))
+    )
+    (asserts! (is-valid-tx-hash tx-hash) (err ERROR-INVALID-TX-HASH))
+    (asserts! (not (var-get bridge-paused)) (err ERROR-BRIDGE-PAUSED))
+    (asserts! (is-valid-signature signature) (err ERROR-INVALID-SIGNATURE))
+    (asserts! (not (get processed deposit)) (err ERROR-ALREADY-PROCESSED))
+    (asserts! (>= (var-get total-validators) MIN-VALIDATORS)
+      (err ERROR-INSUFFICIENT-VALIDATORS)
+    )
+    (asserts! validator-status (err ERROR-NOT-AUTHORIZED))
+
+    (map-set deposits { tx-hash: tx-hash }
+      (merge deposit {
+        confirmations: new-confirmations,
+        processed: (>= new-confirmations REQUIRED-CONFIRMATIONS),
+      })
+    )
+
+    (if (>= new-confirmations REQUIRED-CONFIRMATIONS)
+      (begin
+        (map-set bridge-balances (get recipient deposit)
+          (+ (default-to u0 (map-get? bridge-balances (get recipient deposit)))
+            (get amount deposit)
+          ))
+        (var-set total-bridged-amount
+          (+ (var-get total-bridged-amount) (get amount deposit))
+        )
+      )
+      true
+    )
+
+    (ok true)
+  )
+)

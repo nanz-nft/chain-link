@@ -95,3 +95,83 @@
     btc-sender: (buff 33), ;; SegWit v1 compressed public key format
   }
 )
+
+;; Decentralized Validator Registry
+(define-map validators
+  principal
+  {
+    active: bool,
+    added-at: uint,
+  }
+)
+
+;; Cryptographic Signature Attestations
+(define-map validator-signatures
+  {
+    tx-hash: (buff 32),
+    validator: principal,
+  }
+  {
+    signature: (buff 65),
+    timestamp: uint,
+  }
+)
+
+;; User Asset Reserve Tracking
+(define-map bridge-balances
+  principal
+  uint
+)
+
+;; ADMINISTRATIVE FUNCTIONS
+
+(define-public (initialize-bridge)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-DEPLOYER) (err ERROR-NOT-AUTHORIZED))
+    (var-set bridge-paused false)
+    (ok true)
+  )
+)
+
+(define-public (pause-bridge)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-DEPLOYER) (err ERROR-NOT-AUTHORIZED))
+    (var-set bridge-paused true)
+    (ok true)
+  )
+)
+
+;; VALIDATOR GOVERNANCE SYSTEM
+
+(define-public (add-validator (validator principal))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-DEPLOYER) (err ERROR-NOT-AUTHORIZED))
+    (asserts! (not (is-eq validator addr-zero))
+      (err ERROR-INVALID-VALIDATOR-ADDRESS)
+    )
+    (asserts! (not (get-validator-status validator))
+      (err ERROR-INVALID-VALIDATOR-ADDRESS)
+    )
+    (map-set validators validator {
+      active: true,
+      added-at: stacks-block-height,
+    })
+    (var-set total-validators (+ (var-get total-validators) u1))
+    (ok true)
+  )
+)
+
+(define-public (remove-validator (validator principal))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-DEPLOYER) (err ERROR-NOT-AUTHORIZED))
+    (asserts! (get-validator-status validator)
+      (err ERROR-INVALID-VALIDATOR-ADDRESS)
+    )
+    (map-set validators validator {
+      active: false,
+      added-at: u0,
+    })
+    (var-set total-validators (- (var-get total-validators) u1))
+    (ok true)
+  )
+)
